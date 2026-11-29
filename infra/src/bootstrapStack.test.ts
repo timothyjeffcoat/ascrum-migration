@@ -311,6 +311,16 @@ describe('bootstrap stack: OIDC and the deploy role', () => {
         ],
         ['*'],
       ],
+      LeftoverEc2Network: [
+        [
+          'ec2:DescribeInternetGateways',
+          'ec2:DescribeRouteTables',
+          'ec2:DescribeSecurityGroups',
+          'ec2:DescribeSubnets',
+          'ec2:DescribeVpcs',
+        ],
+        ['*'],
+      ],
       LeftoverEcsServices: [['ecs:DescribeServices'], [ARN('ecs', 'service/ascrum-demo/*')]],
       LeftoverEcsTasks: [['ecs:DescribeTasks'], [ARN('ecs', 'task/ascrum-demo/*')]],
       ReadApiLogs: [
@@ -321,6 +331,30 @@ describe('bootstrap stack: OIDC and the deploy role', () => {
     expect(Object.fromEntries(allow.map((s) => [s.Sid, [actionsOf(s).sort(), resourcesOf(s)]]))).toEqual(expected)
     // R24: never a secret's value; R25: object writes only in the web bucket.
     expect(allow.flatMap(actionsOf)).not.toContain('secretsmanager:GetSecretValue')
+  })
+
+  // Live run 11: the leftover check asks EC2 about the demo network. Exactly the five Describe calls, read-only,
+  // in one statement with no condition; no other EC2 action reaches the deploy role, and the role has no
+  // permissions boundary that would have to allow them too.
+  it('live run 11: the deploy role reads the demo network through exactly five EC2 Describe actions, on "*", and holds no other EC2 action', () => {
+    const allow = deployRolePolicy().filter((s) => s.Effect === 'Allow')
+    const ec2 = allow.flatMap((s) =>
+      actionsOf(s)
+        .filter((a) => a.startsWith('ec2:'))
+        .map((a) => [s.Sid, a]),
+    )
+    expect(ec2.sort()).toEqual([
+      ['LeftoverEc2Network', 'ec2:DescribeInternetGateways'],
+      ['LeftoverEc2Network', 'ec2:DescribeRouteTables'],
+      ['LeftoverEc2Network', 'ec2:DescribeSecurityGroups'],
+      ['LeftoverEc2Network', 'ec2:DescribeSubnets'],
+      ['LeftoverEc2Network', 'ec2:DescribeVpcs'],
+      ['ReadOnlyChecks', 'ec2:DescribeManagedPrefixLists'],
+    ])
+    const network = allow.find((s) => s.Sid === 'LeftoverEc2Network') as Statement
+    expect(network.Condition).toBeUndefined()
+    expect(resourcesOf(network)).toEqual(['*'])
+    expect(deployRole.Properties?.PermissionsBoundary).toBeUndefined()
   })
 
   // Live run 6 / Q-p5-infra-12 (b): the leftover check describes the demo's ECS service and tasks, and

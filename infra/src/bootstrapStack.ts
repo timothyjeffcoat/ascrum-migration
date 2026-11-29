@@ -704,6 +704,23 @@ export class BootstrapStack extends Stack {
         ],
         resources: ['*'],
       }),
+      // Live run 11: the leftover check asks EC2 whether a subnet, VPC, security group, route table or
+      // internet gateway the tagging index still lists really exists, one id per call (scripts/leftovers.ts).
+      // Read-only, and on "*" because none of these five actions has a resource type: the Service
+      // Authorization Reference (Amazon EC2, "Actions defined by Amazon EC2") leaves their Resource types
+      // column empty and lists only the `ec2:Region` condition key. The deploy role has no permissions
+      // boundary, so nothing else has to allow them.
+      new iam.PolicyStatement({
+        sid: 'LeftoverEc2Network',
+        actions: [
+          'ec2:DescribeInternetGateways',
+          'ec2:DescribeRouteTables',
+          'ec2:DescribeSecurityGroups',
+          'ec2:DescribeSubnets',
+          'ec2:DescribeVpcs',
+        ],
+        resources: ['*'],
+      }),
       // The leftover check asks ECS whether the demo's service is INACTIVE and its tasks STOPPED, because
       // the tagging index keeps listing both after they are deleted (live run 6). Both actions take a
       // resource ARN and the `ecs:cluster` key (Service Authorization Reference, Amazon ECS: `service*` and
