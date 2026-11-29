@@ -1558,3 +1558,23 @@ Counted, not estimated, against `migration` at `6f6afaf` (after #93) and read-on
 
 **Moment (article candidate)**
 - "In the first version, the check that the cloud runs the right image accepted any registry, as long as the name and the tag matched. In the second, the image must be byte for byte the one the pipeline pushed a few minutes earlier. Meanwhile the search for skipped tests grew from 4 patterns to 23, and both reviewers still wrote the same sentence: a pattern catches accidents, and only reading the diff catches a deliberate one."
+
+## 2026-11-29: The leftover check asks EC2 whether the demo network is gone (p5-followups-3, PR #102, review)
+- **What.** Live run 11 (46285382258) deleted both stacks, then failed its leftover check on two subnets of the deleted VPC that the tagging index still listed. A destroy run later showed "Remaining: 0": the index lags. The owner decided (2026-11-29) to ask EC2 about every type of the demo network.
+  - `infra/scripts/leftovers.ts` asks EC2 about a subnet, VPC, security group, route table or internet gateway, one id per call, in the ARN's region. It counts one gone only on that type's not-found code, from the operation it called, as the only AWS error line, with every id in the message equal to the asked one. Everything else stays a leftover with a short reason and no account id. Every other EC2 type is still never asked.
+  - The deploy role gains one statement with exactly the five Describe actions on `*`. The Service Authorization Reference lists all five as List level, with no resource type and only `ec2:Region`, so `*` is the narrowest form.
+  - `infra/README.md` tells the owner to re-run the bootstrap deploy once after the merge. Until then the role lacks the calls, and the check fails closed with "describe refused: UnauthorizedOperation". No workflow changed.
+- **Numbers (reviewer, measured).**
+  - infra tests: 331, up from 301 (29 in the new "live run 11" block, 1 in the bootstrap stack's tests).
+  - 26 planted changes, each alone and restored: 20 in the check, 6 in the deploy role's statement. 25 went red (1 to 24 tests each). One survived: the own-property lookup of the type name, which the id check makes redundant for the ARNs the test uses (-63, fails closed by reading).
+  - The deploy role's inline policy grew from 3,548 to 3,747 of 10,240 characters (worker's figure; `policyLimits.test.ts` passes).
+  - Deviations: #102 adds 2 rows (211 in all), none blocking.
+- **Not proven live.**
+  - That a real not-found message names the id. AWS's error page gives the codes, not the messages. If a message names no id, the check prints "(not-found answer names no id)" and fails: a false alarm, never a missed resource (-64).
+  - That the bootstrap re-run grants the five calls. The first run after it is the proof.
+- **Process.** The reviewer worked in its own worktree and node_modules, checked the five codes and the five IAM rows against AWS's pages itself, and found no answer that counts a resource that still exists as gone. It changed no code.
+- **Gate results (reviewer, Node 24, AWS credential files at `/dev/null`, unpiped).**
+  - infra: lint, typecheck, test (331/331) and synth, each exit 0.
+  - The gate `rg`, run verbatim: exactly the 5 stated hits.
+  - CI 12/12 green on `d03e555`.
+- **Decision.** No blocking findings; the reviewer recommends merging. -63 and -64 stay open as follow-ups (one test case; proof on the next live run). The owner re-runs the bootstrap deploy once before the next deploy run. Not merged: the owner merges.
