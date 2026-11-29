@@ -1559,6 +1559,25 @@ Counted, not estimated, against `migration` at `6f6afaf` (after #93) and read-on
 **Moment (article candidate)**
 - "In the first version, the check that the cloud runs the right image accepted any registry, as long as the name and the tag matched. In the second, the image must be byte for byte the one the pipeline pushed a few minutes earlier. Meanwhile the search for skipped tests grew from 4 patterns to 23, and both reviewers still wrote the same sentence: a pattern catches accidents, and only reading the diff catches a deliberate one."
 
+## 2026-11-29: Live run 11: AWS's own task definition matches, and a false alarm on two subnets (orchestrator)
+- **Why this run.** #99 added a step that saves AWS's own copy of the running task definition and fails on a wrong value. Its "not proven live" list ended with "The next deploy run is the first proof." The owner started a deploy on `d9a5f03`, the head of `migration` after #100.
+- **Run 11 (46285382258, on `d9a5f03`).** Created 16:41:01 UTC, finished 16:59:55 UTC: **18 min 54 s**. Deploy, smoke test and evidence were green. The leftover check failed.
+  - **Gate:** 7 s; all 12 required checks had passed on the commit.
+  - **Image scan:** "image-scan: completed, no HIGH or CRITICAL finding."
+  - **Deploy:** the demo stack in "Deployment time: 438.23s" (the step took 453 s). The demo answered `GET /current-user` with 200 on the first attempt.
+  - **The new task-definition step passed in 3 s.** AWS's copy shows one container, `api`; capabilities drop `["ALL"]` and add `[]`; `initProcessEnabled: true`; user `1000:1000`; a read-only root filesystem; not privileged; this commit's image; one PRIMARY deployment. The saved record holds no 12-digit number, no environment and no secrets. This closes run 10's caveat and #99's last "not proven live" item.
+  - **Smoke test** over HTTPS through CloudFront: "5 passed (14.5s)".
+  - **Destroy:** 341 s, "deleted: AscrumDemo, AscrumDemoRegistry; already absent: none".
+  - **Leftover check: failed after 202 s.** "Demo stacks still present: none", and 9 ECS entries (the cluster, a service, a task and six task-definition revisions) were recognised as gone. Two EC2 subnets of the demo VPC were still in the tagging index, so it ended "Remaining: 2" and "FAILED: demo resources remain (AC-AWS-04)."
+- **Why it was a false alarm.** CloudFormation reported the demo stack deleted, and it cannot finish while the stack's subnets exist. The tagging index lags real deletions; runs 6 and 7 hit the same lag with ECS, which is why the check asks ECS directly. It does not yet ask EC2, so it counts a subnet as a leftover, which is the safe side. It also labels them "not checked: billable type", although a subnet alone is not billed.
+- **The confirmation (46297175759, standalone destroy, owner).** Dispatched at 18:47:03 UTC, about 1 h 48 min after run 11's check. Green in 24 s: "deleted: none; already absent: AscrumDemo, AscrumDemoRegistry", "Demo stacks still present: none", "Remaining: 0". Nothing from run 11 remained.
+- **Follow-up proposed, not started.** Let the leftover check ask EC2 whether a subnet still exists, as it asks ECS about ECS entries. It may need a read-only permission on the deploy role, which is the owner's call.
+- **Runs so far.** 12 deploy runs, 2026-11-25 to 2026-11-29: 9 `failure` (7 on AWS before run 8, the gate refusal, and this run's leftover check), 2 `success` (runs 8 and 10), 1 `cancelled` on purpose. Plus 2 standalone destroy runs, both green. No run left anything running.
+- **Cost.** This run adds a few cents on 2026-11-29, mostly load-balancer hours.
+
+**Moment (article candidate)**
+- "The deploy proved what it was built to prove: AWS's own copy of the container settings matched the code, field by field. Then the cleanup check failed the run over two subnets that were already deleted, because AWS's tag list had not caught up. A red run that turns out fine is cheaper than a green run that leaves something billing."
+
 ## 2026-11-29: The leftover check asks EC2 whether the demo network is gone (p5-followups-3, PR #102, review)
 - **What.** Live run 11 (46285382258) deleted both stacks, then failed its leftover check on two subnets of the deleted VPC that the tagging index still listed. A destroy run later showed "Remaining: 0": the index lags. The owner decided (2026-11-29) to ask EC2 about every type of the demo network.
   - `infra/scripts/leftovers.ts` asks EC2 about a subnet, VPC, security group, route table or internet gateway, one id per call, in the ARN's region. It counts one gone only on that type's not-found code, from the operation it called, as the only AWS error line, with every id in the message equal to the asked one. Everything else stays a leftover with a short reason and no account id. Every other EC2 type is still never asked.
