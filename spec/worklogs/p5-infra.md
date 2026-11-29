@@ -2377,3 +2377,96 @@ run through prettier; no gate formats it.
   passed (301)" (285 before, plus 16). Synth: "Successfully synthesized to …/infra/cdk.out".
 - web `pnpm lint`: exit 0. web `pnpm typecheck`: exit 0.
 - I ran no `aws` command, no `cdk deploy/destroy/bootstrap`, and no AWS profile.
+
+## 2026-11-29, Phase 5 follow-ups 3 (worker, cluster `p5-followups-3`): the leftover check asks EC2 (live run 11)
+
+**Why.** Live run 11 (46285382258) destroyed both stacks, then failed the leftover check on two subnets of
+the deleted demo VPC that the tagging index still listed, printed as "(not checked: billable type)". A
+standalone destroy 1 h 48 min later showed "Remaining: 0": index lag, as with ECS in runs 6 and 7. Owner
+decision (2026-11-29): ask EC2 about all the demo network's types.
+
+### What changed
+- **`scripts/leftovers.ts`.** `isGhost` now asks EC2 about subnet, vpc, security-group, route-table and
+  internet-gateway ARNs (`ec2Resource()` parses them; `ec2Gone()` decides). One id per call
+  (`ec2 describe-subnets --subnet-ids <id> --region <the ARN's region>`, and the same for the others),
+  because EC2 fails the whole call when any listed id is missing. Gone only when **all** of these hold:
+  the call failed; stderr holds exactly one "An error occurred (…) when calling the … operation" line; its
+  code is exactly the type's not-found code; the operation is the one called; and every EC2-style id
+  (`<letters>-<8 to 17 hex>`) in stderr is the asked id, at least once. Anything else is a leftover with a
+  reason: `describe refused: UnauthorizedOperation`/`AccessDenied`, `describe failed: RequestLimitExceeded`
+  or any other code (`describeFailure`, account ids scrubbed), `not-found answer names another id`,
+  `not-found answer names no id`, and for a successful call `asked: still exists`,
+  `asked: not reported deleted` (the id not in the answer) or `answer not JSON`. A successful call is never
+  gone: EC2 keeps no record of these five types once deleted.
+- Only well-formed ARNs are asked: six `:` parts, service `ec2`, a region shaped like `xx-name-1`, one of the
+  five types (own-property lookup, so `constructor/…` is not a type), and an id of the type's prefix with
+  8 or 17 lowercase hex digits. Every other EC2 type (instance, NAT gateway, EIP, ENI) stays a never-asked
+  leftover printed "(not checked: billable type)". `asksAbout()` is unchanged: `ec2Gone` sets a reason for
+  every EC2 resource it keeps, so the asked EC2 types never reach the "billable type" label.
+- Codes, from "Error codes for the Amazon EC2 API" (client error codes, cited in the code):
+  `InvalidSubnetID.NotFound` "or `InvalidSubnetId.NotFound`" (both accepted, as AWS lists both),
+  `InvalidVpcID.NotFound`, `InvalidGroup.NotFound`, `InvalidRouteTableID.NotFound`,
+  `InvalidInternetGatewayID.NotFound`. The page's "Eventual consistency" section concerns resources just
+  created; nothing is created while the check runs, so I did not raise a question.
+- **`scripts/fakeAws.ts`.** A `ec2` world map by id: absent or `exists` lists it; `gone` fails with the
+  type's not-found error naming the id; any other string is the stderr of a failing call.
+- **`src/bootstrapStack.ts`.** New deploy-role statement `LeftoverEc2Network`: exactly
+  `ec2:DescribeInternetGateways`, `ec2:DescribeRouteTables`, `ec2:DescribeSecurityGroups`,
+  `ec2:DescribeSubnets`, `ec2:DescribeVpcs` on `*`, no condition. The Service Authorization Reference
+  (Amazon EC2, "Actions defined by Amazon EC2") leaves the Resource types column of all five empty and
+  lists only `ec2:Region`. Nothing else in the role changed. The deploy role has no permissions boundary
+  (the boundary applies to the demo stacks' roles), now pinned by a test. Its inline policy, resolved with
+  the worst-case values, grew from 3,548 to 3,747 characters of 10,240; `policyLimits.test.ts` needed no
+  change.
+- **Tests.** `leftovers.test.ts`: the S14 test now lists other EC2 types (instance, NAT gateway, EIP, ENI)
+  in place of the VPC and security group, and is renamed to say so; a new block "live run 11: the
+  leftover check asks EC2 about the demo network" (29 tests). `bootstrapStack.test.ts`: the exact
+  allow-list gains `LeftoverEc2Network`, and a new test pins exactly six EC2 actions in the role (the five
+  plus the existing `ec2:DescribeManagedPrefixLists`), no condition, `*`, and no boundary.
+- **`README.md`.** The deploy role's reads, the leftover-check note, and the owner's step: re-run step 1's
+  `cdk deploy AscrumBootstrap …` once after this merges, before the next deploy run, or the check prints
+  `describe refused: UnauthorizedOperation` for EC2 entries and fails the run.
+- Workflows: unchanged.
+
+### Plants (each alone, restored with `git checkout`; run: `leftovers.test.ts`, 100 tests, or `bootstrapStack` + `policyLimits`, 43)
+
+| Plant | Result |
+|---|---|
+| P1: any `*.NotFound` code accepted | 1 failed (another type's not-found code) |
+| P2: operation not checked | 1 failed |
+| P3: id in the message not checked | 2 failed |
+| P4: `some` for `every` (another id beside the asked one) | 1 failed |
+| P5: a not-found naming no id is enough | 1 failed |
+| P6: first error line only (`>= 1`) | 1 failed |
+| P7: a successful answer counts as gone | 8 failed |
+| P8: `--region us-east-1` instead of the ARN's region | 7 failed |
+| P9: any EC2 type asked | 3 failed |
+| P10: loose id pattern (`[0-9a-fA-F]+`) | 1 failed |
+| P11: region shape not checked | 1 failed |
+| P12: `InvalidSubnetId.NotFound` dropped | 1 failed |
+| P13: no reason set on a failed call | 5 failed |
+| P14: ARN with extra `:` parts accepted | 1 failed |
+| I1: extra `ec2:DescribeInstances` | 2 failed |
+| I2: `ec2:DescribeVpcs` dropped | 2 failed |
+| I3: `ec2:Describe*` in place of `ec2:DescribeVpcs` | 3 failed |
+| I4: an `ec2:Region` condition added | 1 failed |
+
+### Not proven live
+- The real CLI message text for each not-found code. AWS's error page gives the codes, not the messages;
+  the check needs the message to name the id. If it does not, the check fails closed (leftover,
+  "not-found answer names no id"): a false alarm, never a missed resource.
+- That the bootstrap update grants the calls (the owner's re-run of step 1).
+
+### Mistakes and wrong turns
+- I first added the EC2 types to `asksAbout()`; a plant showed the change had no effect (`ec2Gone` always
+  sets the reason), so I reverted it rather than keep dead code.
+- My first `pnpm test` run was piped through `tail`, which the hook would record as a pass whatever the
+  result; I re-ran every gate unpiped (below).
+- Node on PATH was 22.22.2 at first; lint, typecheck, test and synth also passed there, but the recorded run
+  below is on Node 24.22.3.
+
+### Gates (this session; Node 24.22.3; AWS files at `/dev/null`; unpiped)
+- infra `AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null pnpm verify`: exit 0. "All matched
+  files use Prettier code style!", typecheck clean, "Test Files  13 passed (13)", "Tests  331 passed (331)"
+  (301 before, plus 30), "Successfully synthesized to …/infra/cdk.out".
+- I ran no `aws` command, no `cdk deploy/destroy/bootstrap`, and used no AWS credentials. No guard refusals.
