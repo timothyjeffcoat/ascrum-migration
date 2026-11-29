@@ -800,9 +800,31 @@ describe('AC-AWS-04: the final leftover check', () => {
       ['route-table', 'rtb-0a1b2c3d4e5f60718', 'describe-route-tables', '--route-table-ids'],
       ['internet-gateway', 'igw-0a1b2c3d4e5f60718', 'describe-internet-gateways', '--internet-gateway-ids'],
     ] as const
+    // sec-03: each type's operation, the not-found codes that mean gone, and its Malformed code, exactly as
+    // "Error codes for the Amazon EC2 API" lists them (client error codes).
+    const documented = {
+      subnet: [
+        'DescribeSubnets',
+        ['InvalidSubnetID.NotFound', 'InvalidSubnetId.NotFound'],
+        'InvalidSubnetID.Malformed',
+      ],
+      vpc: ['DescribeVpcs', ['InvalidVpcID.NotFound'], 'InvalidVpcID.Malformed'],
+      'security-group': ['DescribeSecurityGroups', ['InvalidGroup.NotFound'], 'InvalidGroupId.Malformed'],
+      'route-table': ['DescribeRouteTables', ['InvalidRouteTableID.NotFound'], 'InvalidRouteTableId.Malformed'],
+      'internet-gateway': [
+        'DescribeInternetGateways',
+        ['InvalidInternetGatewayID.NotFound'],
+        'InvalidInternetGatewayId.Malformed',
+      ],
+    } as const
+    const everyCode = Object.values(documented).flatMap(([, codes, malformed]) => [...codes, malformed])
+    const everyOperation = Object.values(documented).map(([operation]) => operation)
     const tagged = (...arns: string[]) => ({ [REGION]: Object.fromEntries(arns.map((a) => [a, demo])) })
     const lineFor = (report: Awaited<ReturnType<typeof findLeftovers>>, arn: string) =>
       formatReport(report).find((line) => line.startsWith('  LEFTOVER') && line.includes(redact(arn))) ?? ''
+    /** One resource whose describe call answers with this stderr (exit 254). */
+    const failingFor = (arn: string, id: string, stderr: string) =>
+      check({ stacks: {}, tagged: tagged(arn), ec2: { [id]: stderr } })
     /** One subnet whose describe call answers with this stderr (exit 254). */
     const subnetFailing = (stderr: string) =>
       check({ stacks: {}, tagged: tagged(SUBNET_ARN), ec2: { [SUBNET]: stderr } })
@@ -846,6 +868,36 @@ describe('AC-AWS-04: the final leftover check', () => {
         expect(lineFor(report, arn)).toContain('(asked: still exists)')
         expect(lineFor(report, arn)).not.toContain('billable')
       })
+
+      // sec-03: the decision per type, not only for subnets. Gone on exactly the type's documented not-found
+      // codes from its own operation; a leftover on every other documented code (another type's not-found,
+      // any Malformed) and on its own code from any other operation.
+      const [operation, codes] = documented[type]
+      const message = `The resource '${id}' does not exist`
+
+      it(`live run 11 / sec-03: a ${type} is gone on exactly ${codes.join(' or ')} from ${operation}`, async () => {
+        const arn = ec2Arn(type, id)
+        for (const code of codes) {
+          const { report } = await failingFor(arn, id, notFound(code, operation, message))
+          expect(report.gone, code).toEqual([arn])
+        }
+      })
+
+      it(`live run 11 / sec-03: a ${type} stays a LEFTOVER on any other documented code, and on its own code from another operation`, async () => {
+        const arn = ec2Arn(type, id)
+        const others = everyCode.filter((code) => !(codes as readonly string[]).includes(code))
+        expect(others).toHaveLength(everyCode.length - codes.length)
+        for (const code of others) {
+          const { report } = await failingFor(arn, id, notFound(code, operation, message))
+          expect(report.gone, code).toEqual([])
+          expect(lineFor(report, arn), code).toContain(`(describe failed: ${code})`)
+        }
+        for (const other of everyOperation.filter((name) => name !== operation)) {
+          const { report } = await failingFor(arn, id, notFound(codes[0], other, message))
+          expect(report.gone, other).toEqual([])
+          expect(report.remaining, other).toEqual([arn])
+        }
+      })
     }
 
     it('live run 11: each subnet is asked in a call of its own (EC2 fails the whole call when one id is missing)', async () => {
@@ -870,6 +922,27 @@ describe('AC-AWS-04: the final leftover check', () => {
       expect(report.gone).toEqual([arn])
       const ec2Calls = calls.filter(([service]) => service === 'ec2')
       expect(ec2Calls).toEqual([['ec2', 'describe-subnets', '--subnet-ids', SUBNET, '--region', OTHER_REGION]])
+    })
+
+    // sec-01: the deploy role may call the five Describe actions in the deploy region only
+    // (`aws:RequestedRegion`). An ARN from another region is still asked, in its own region; IAM refuses that
+    // call, and the resource stays a LEFTOVER saying so (fail closed), never gone.
+    it('live run 11 / sec-01: an ARN from another region is asked there and, when IAM refuses it, stays a LEFTOVER', async () => {
+      const arn = ec2Arn('subnet', SUBNET, OTHER_REGION)
+      const refused = notFound(
+        'UnauthorizedOperation',
+        'DescribeSubnets',
+        'You are not authorized to perform this operation.',
+      )
+      const { aws, calls } = fakeAws({ stacks: {}, tagged: tagged(arn), ec2: { [SUBNET]: refused } })
+      const report = await findLeftovers({ aws, region: REGION, attempts: 1 })
+      expect(calls.filter(([service]) => service === 'ec2')).toEqual([
+        ['ec2', 'describe-subnets', '--subnet-ids', SUBNET, '--region', OTHER_REGION],
+      ])
+      expect(report.ok).toBe(false)
+      expect(report.gone).toEqual([])
+      expect(report.remaining).toEqual([arn])
+      expect(lineFor(report, arn)).toContain('(describe refused: UnauthorizedOperation)')
     })
 
     it('live run 11: the older spelling InvalidSubnetId.NotFound, listed by AWS too, is gone', async () => {
@@ -1010,6 +1083,13 @@ describe('AC-AWS-04: the final leftover check', () => {
         `arn:aws:ec2:${REGION}:${ACCOUNT}:subnet/${SUBNET}:x`,
         `arn:aws:ec2:${REGION}:${ACCOUNT}:constructor/sg-0a1b2c3d4e5f60718`,
         `arn:aws:ec2:${REGION}:${ACCOUNT}:toString/sg-0a1b2c3d4e5f60718`,
+        // sec-04 / DEV-p5-infra-63: inherited keys with an id the prefix check would accept for them
+        // (`undefined-…`), so only the own-property lookup keeps them out.
+        `arn:aws:ec2:${REGION}:${ACCOUNT}:constructor/undefined-0a1b2c3d4e5f60718`,
+        `arn:aws:ec2:${REGION}:${ACCOUNT}:constructor/undefined-1a2b3c4d`,
+        `arn:aws:ec2:${REGION}:${ACCOUNT}:toString/undefined-0a1b2c3d4e5f60718`,
+        `arn:aws:ec2:${REGION}:${ACCOUNT}:__proto__/undefined-0a1b2c3d4e5f60718`,
+        `arn:aws:ec2:${REGION}:${ACCOUNT}:hasOwnProperty/undefined-1a2b3c4d`,
       ]
       const { aws, calls } = fakeAws({ stacks: {}, ec2: { [SUBNET]: 'gone' } })
       for (const arn of never) expect(await isGhost(aws, arn), arn).toBe(false)

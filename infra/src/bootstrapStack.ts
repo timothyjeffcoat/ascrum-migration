@@ -708,8 +708,10 @@ export class BootstrapStack extends Stack {
       // internet gateway the tagging index still lists really exists, one id per call (scripts/leftovers.ts).
       // Read-only, and on "*" because none of these five actions has a resource type: the Service
       // Authorization Reference (Amazon EC2, "Actions defined by Amazon EC2") leaves their Resource types
-      // column empty and lists only the `ec2:Region` condition key. The deploy role has no permissions
-      // boundary, so nothing else has to allow them.
+      // column empty and lists only the `ec2:Region` condition key. So the grant covers every such resource
+      // in the account, limited to the deploy region like the role's other EC2 reads (sec-01, owner decision
+      // 2026-11-29). An ARN from another region is still asked; IAM refuses it and it stays a leftover. The
+      // deploy role has no permissions boundary, so nothing else has to allow them.
       new iam.PolicyStatement({
         sid: 'LeftoverEc2Network',
         actions: [
@@ -720,6 +722,7 @@ export class BootstrapStack extends Stack {
           'ec2:DescribeVpcs',
         ],
         resources: ['*'],
+        conditions: { StringEquals: { 'aws:RequestedRegion': Aws.REGION } },
       }),
       // The leftover check asks ECS whether the demo's service is INACTIVE and its tasks STOPPED, because
       // the tagging index keeps listing both after they are deleted (live run 6). Both actions take a
