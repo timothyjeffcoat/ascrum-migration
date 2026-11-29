@@ -126,12 +126,16 @@ describe('AC-AWS-04: the final leftover check', () => {
     await expect(check(world)).rejects.toThrow('describe-stacks AscrumDemoRegistry failed')
   })
 
-  it('AC-AWS-04 / O4 (S14): only ECS task definitions, clusters, services and tasks and secrets can be ghosts; RDS, EC2, ELB, CloudFront, S3, logs and ECR are leftovers without asking', async () => {
+  // Live run 11 moved the demo network's EC2 types (subnet, VPC, security group, route table, internet
+  // gateway) to the asked side; every other EC2 type is still a leftover without asking.
+  it('AC-AWS-04 / O4 (S14) / live run 11: only ECS task definitions, clusters, services and tasks, secrets and the demo network can be ghosts; RDS, other EC2 types, ELB, CloudFront, S3, logs and ECR are leftovers without asking', async () => {
     const billable = [
       `arn:aws:rds:${REGION}:${ACCOUNT}:db:ascrum-demo-db`,
       `arn:aws:rds:${REGION}:${ACCOUNT}:subgrp:ascrum-demo-db`,
-      `arn:aws:ec2:${REGION}:${ACCOUNT}:vpc/vpc-0abc`,
-      `arn:aws:ec2:${REGION}:${ACCOUNT}:security-group/sg-0abc`,
+      `arn:aws:ec2:${REGION}:${ACCOUNT}:instance/i-0a1b2c3d4e5f60718`,
+      `arn:aws:ec2:${REGION}:${ACCOUNT}:natgateway/nat-0a1b2c3d4e5f60718`,
+      `arn:aws:ec2:${REGION}:${ACCOUNT}:elastic-ip/eipalloc-0a1b2c3d4e5f60718`,
+      `arn:aws:ec2:${REGION}:${ACCOUNT}:network-interface/eni-0a1b2c3d4e5f60718`,
       ALB,
       DISTRIBUTION,
       'arn:aws:s3:::ascrum-demo-web-bucket',
@@ -775,6 +779,327 @@ describe('AC-AWS-04: the final leftover check', () => {
       const passed = await check({ stacks: {}, tagged: tagged(TASK), taskStatus: { [TASK]: 'STOPPED' } })
       expect(formatReport(passed.report)).toContain('Remaining: 0')
       expect(formatReport(passed.report).at(-1)).toBe('OK: nothing from the demo remains.')
+    })
+  })
+
+  // Live run 11 (46285382258): two subnets of the deleted demo VPC were still in the tagging index after the
+  // destroy and failed the run; a look 1 h 48 min later listed nothing. The check now asks EC2 itself about
+  // the demo network's types, one id per call, in the ARN's region, and counts a resource gone only on that
+  // type's not-found error naming exactly the asked id (owner decision, 2026-11-29).
+  describe('live run 11: the leftover check asks EC2 about the demo network', () => {
+    const OTHER_REGION = 'us-east-2'
+    const SUBNET = 'subnet-0123456789abcdef0'
+    const SUBNET_2 = 'subnet-0fedcba9876543210'
+    const ec2Arn = (type: string, id: string, region = REGION) => `arn:aws:ec2:${region}:${ACCOUNT}:${type}/${id}`
+    const SUBNET_ARN = ec2Arn('subnet', SUBNET)
+    const SUBNET_2_ARN = ec2Arn('subnet', SUBNET_2)
+    const network = [
+      ['subnet', SUBNET, 'describe-subnets', '--subnet-ids'],
+      ['vpc', 'vpc-0a1b2c3d4e5f60718', 'describe-vpcs', '--vpc-ids'],
+      ['security-group', 'sg-0a1b2c3d4e5f60718', 'describe-security-groups', '--group-ids'],
+      ['route-table', 'rtb-0a1b2c3d4e5f60718', 'describe-route-tables', '--route-table-ids'],
+      ['internet-gateway', 'igw-0a1b2c3d4e5f60718', 'describe-internet-gateways', '--internet-gateway-ids'],
+    ] as const
+    // sec-03: each type's operation, the not-found codes that mean gone, and its Malformed code, exactly as
+    // "Error codes for the Amazon EC2 API" lists them (client error codes).
+    const documented = {
+      subnet: [
+        'DescribeSubnets',
+        ['InvalidSubnetID.NotFound', 'InvalidSubnetId.NotFound'],
+        'InvalidSubnetID.Malformed',
+      ],
+      vpc: ['DescribeVpcs', ['InvalidVpcID.NotFound'], 'InvalidVpcID.Malformed'],
+      'security-group': ['DescribeSecurityGroups', ['InvalidGroup.NotFound'], 'InvalidGroupId.Malformed'],
+      'route-table': ['DescribeRouteTables', ['InvalidRouteTableID.NotFound'], 'InvalidRouteTableId.Malformed'],
+      'internet-gateway': [
+        'DescribeInternetGateways',
+        ['InvalidInternetGatewayID.NotFound'],
+        'InvalidInternetGatewayId.Malformed',
+      ],
+    } as const
+    const everyCode = Object.values(documented).flatMap(([, codes, malformed]) => [...codes, malformed])
+    const everyOperation = Object.values(documented).map(([operation]) => operation)
+    const tagged = (...arns: string[]) => ({ [REGION]: Object.fromEntries(arns.map((a) => [a, demo])) })
+    const lineFor = (report: Awaited<ReturnType<typeof findLeftovers>>, arn: string) =>
+      formatReport(report).find((line) => line.startsWith('  LEFTOVER') && line.includes(redact(arn))) ?? ''
+    /** One resource whose describe call answers with this stderr (exit 254). */
+    const failingFor = (arn: string, id: string, stderr: string) =>
+      check({ stacks: {}, tagged: tagged(arn), ec2: { [id]: stderr } })
+    /** One subnet whose describe call answers with this stderr (exit 254). */
+    const subnetFailing = (stderr: string) =>
+      check({ stacks: {}, tagged: tagged(SUBNET_ARN), ec2: { [SUBNET]: stderr } })
+    /** One subnet whose describe call succeeds with this stdout. */
+    const subnetAnswering = (stdout: string) => {
+      const fake = fakeAws({ stacks: {}, tagged: tagged(SUBNET_ARN) })
+      const aws: Aws = async (args) => (args[0] === 'ec2' ? { code: 0, stderr: '', stdout } : fake.aws(args))
+      return findLeftovers({ aws, region: REGION, attempts: 1 })
+    }
+    const notFound = (code: string, operation: string, message: string) =>
+      `\nAn error occurred (${code}) when calling the ${operation} operation: ${message}\n`
+
+    it('live run 11: the two subnets of run 11, deleted, are gone and the check passes', async () => {
+      const { report, sleeps } = await check({
+        stacks: {},
+        tagged: tagged(SUBNET_ARN, SUBNET_2_ARN),
+        ec2: { [SUBNET]: 'gone', [SUBNET_2]: 'gone' },
+      })
+      expect(report.ok).toBe(true)
+      expect(report.gone).toEqual([SUBNET_ARN, SUBNET_2_ARN])
+      expect(report.remaining).toEqual([])
+      expect(sleeps).toBe(0)
+      expect(formatReport(report)).toContain('Remaining: 0')
+    })
+
+    for (const [type, id, command, flag] of network) {
+      it(`live run 11: a deleted ${type} is gone, asked with ${command} ${flag} <its one id> in the ARN's region`, async () => {
+        const arn = ec2Arn(type, id)
+        const { aws, calls } = fakeAws({ stacks: {}, tagged: tagged(arn), ec2: { [id]: 'gone' } })
+        const report = await findLeftovers({ aws, region: REGION, attempts: 1 })
+        expect(report.ok).toBe(true)
+        expect(report.gone).toEqual([arn])
+        expect(calls.filter(([service]) => service === 'ec2')).toEqual([['ec2', command, flag, id, '--region', REGION]])
+      })
+
+      it(`live run 11: a ${type} that still exists is a LEFTOVER saying "(asked: still exists)", never "billable type"`, async () => {
+        const arn = ec2Arn(type, id)
+        const { report } = await check({ stacks: {}, tagged: tagged(arn) })
+        expect(report.ok).toBe(false)
+        expect(report.remaining).toEqual([arn])
+        expect(lineFor(report, arn)).toContain('(asked: still exists)')
+        expect(lineFor(report, arn)).not.toContain('billable')
+      })
+
+      // sec-03: the decision per type, not only for subnets. Gone on exactly the type's documented not-found
+      // codes from its own operation; a leftover on every other documented code (another type's not-found,
+      // any Malformed) and on its own code from any other operation.
+      const [operation, codes] = documented[type]
+      const message = `The resource '${id}' does not exist`
+
+      it(`live run 11 / sec-03: a ${type} is gone on exactly ${codes.join(' or ')} from ${operation}`, async () => {
+        const arn = ec2Arn(type, id)
+        for (const code of codes) {
+          const { report } = await failingFor(arn, id, notFound(code, operation, message))
+          expect(report.gone, code).toEqual([arn])
+        }
+      })
+
+      it(`live run 11 / sec-03: a ${type} stays a LEFTOVER on any other documented code, and on its own code from another operation`, async () => {
+        const arn = ec2Arn(type, id)
+        const others = everyCode.filter((code) => !(codes as readonly string[]).includes(code))
+        expect(others).toHaveLength(everyCode.length - codes.length)
+        for (const code of others) {
+          const { report } = await failingFor(arn, id, notFound(code, operation, message))
+          expect(report.gone, code).toEqual([])
+          expect(lineFor(report, arn), code).toContain(`(describe failed: ${code})`)
+        }
+        for (const other of everyOperation.filter((name) => name !== operation)) {
+          const { report } = await failingFor(arn, id, notFound(codes[0], other, message))
+          expect(report.gone, other).toEqual([])
+          expect(report.remaining, other).toEqual([arn])
+        }
+      })
+    }
+
+    it('live run 11: each subnet is asked in a call of its own (EC2 fails the whole call when one id is missing)', async () => {
+      const { aws, calls } = fakeAws({
+        stacks: {},
+        tagged: tagged(SUBNET_ARN, SUBNET_2_ARN),
+        ec2: { [SUBNET]: 'gone' },
+      })
+      const report = await findLeftovers({ aws, region: REGION, attempts: 1 })
+      expect(report.gone).toEqual([SUBNET_ARN])
+      expect(report.remaining).toEqual([SUBNET_2_ARN])
+      expect(calls.filter(([service]) => service === 'ec2')).toEqual([
+        ['ec2', 'describe-subnets', '--subnet-ids', SUBNET, '--region', REGION],
+        ['ec2', 'describe-subnets', '--subnet-ids', SUBNET_2, '--region', REGION],
+      ])
+    })
+
+    it("live run 11: the ARN's own region is asked, not the deploy region", async () => {
+      const arn = ec2Arn('subnet', SUBNET, OTHER_REGION)
+      const { aws, calls } = fakeAws({ stacks: {}, tagged: tagged(arn), ec2: { [SUBNET]: 'gone' } })
+      const report = await findLeftovers({ aws, region: REGION, attempts: 1 })
+      expect(report.gone).toEqual([arn])
+      const ec2Calls = calls.filter(([service]) => service === 'ec2')
+      expect(ec2Calls).toEqual([['ec2', 'describe-subnets', '--subnet-ids', SUBNET, '--region', OTHER_REGION]])
+    })
+
+    // sec-01: the deploy role may call the five Describe actions in the deploy region only
+    // (`aws:RequestedRegion`). An ARN from another region is still asked, in its own region; IAM refuses that
+    // call, and the resource stays a LEFTOVER saying so (fail closed), never gone.
+    it('live run 11 / sec-01: an ARN from another region is asked there and, when IAM refuses it, stays a LEFTOVER', async () => {
+      const arn = ec2Arn('subnet', SUBNET, OTHER_REGION)
+      const refused = notFound(
+        'UnauthorizedOperation',
+        'DescribeSubnets',
+        'You are not authorized to perform this operation.',
+      )
+      const { aws, calls } = fakeAws({ stacks: {}, tagged: tagged(arn), ec2: { [SUBNET]: refused } })
+      const report = await findLeftovers({ aws, region: REGION, attempts: 1 })
+      expect(calls.filter(([service]) => service === 'ec2')).toEqual([
+        ['ec2', 'describe-subnets', '--subnet-ids', SUBNET, '--region', OTHER_REGION],
+      ])
+      expect(report.ok).toBe(false)
+      expect(report.gone).toEqual([])
+      expect(report.remaining).toEqual([arn])
+      expect(lineFor(report, arn)).toContain('(describe refused: UnauthorizedOperation)')
+    })
+
+    it('live run 11: the older spelling InvalidSubnetId.NotFound, listed by AWS too, is gone', async () => {
+      const { report } = await subnetFailing(
+        notFound('InvalidSubnetId.NotFound', 'DescribeSubnets', `The subnet ID '${SUBNET}' does not exist`),
+      )
+      expect(report.gone).toEqual([SUBNET_ARN])
+    })
+
+    it('live run 11: an 8-digit id (the older EC2 id length) is asked too', async () => {
+      const id = 'subnet-1a2b3c4d'
+      const arn = ec2Arn('subnet', id)
+      const { report } = await check({ stacks: {}, tagged: tagged(arn), ec2: { [id]: 'gone' } })
+      expect(report.gone).toEqual([arn])
+    })
+
+    it('live run 11: a refused call (UnauthorizedOperation) is a LEFTOVER saying "describe refused", without the account id', async () => {
+      const { report } = await subnetFailing(
+        notFound(
+          'UnauthorizedOperation',
+          'DescribeSubnets',
+          `You are not authorized to perform this operation. User: arn:aws:sts::${ACCOUNT}:assumed-role/ascrum-github-deploy/GitHubActions is not authorized to perform: ec2:DescribeSubnets`,
+        ),
+      )
+      expect(report.ok).toBe(false)
+      expect(report.gone).toEqual([])
+      expect(report.remaining).toEqual([SUBNET_ARN])
+      expect(lineFor(report, SUBNET_ARN)).toContain('(describe refused: UnauthorizedOperation)')
+      expect(formatReport(report).join('\n')).not.toContain(ACCOUNT)
+    })
+
+    it('live run 11: an AccessDenied is a LEFTOVER saying "describe refused"', async () => {
+      const { report } = await subnetFailing(notFound('AccessDenied', 'DescribeSubnets', 'Access denied'))
+      expect(report.remaining).toEqual([SUBNET_ARN])
+      expect(lineFor(report, SUBNET_ARN)).toContain('(describe refused: AccessDenied)')
+    })
+
+    it('live run 11: a throttled call (RequestLimitExceeded) is a LEFTOVER saying "describe failed"', async () => {
+      const { report } = await subnetFailing(
+        '\nAn error occurred (RequestLimitExceeded) when calling the DescribeSubnets operation (reached max retries: 4): Request limit exceeded.\n',
+      )
+      expect(report.remaining).toEqual([SUBNET_ARN])
+      expect(lineFor(report, SUBNET_ARN)).toContain('(describe failed: RequestLimitExceeded)')
+    })
+
+    it('live run 11: any other error code, even one naming the id, is a LEFTOVER', async () => {
+      for (const code of ['InvalidSubnetID.Malformed', 'InternalError', 'InvalidSubnetID.NotFound.Extra', 'NotFound']) {
+        const { report } = await subnetFailing(notFound(code, 'DescribeSubnets', `The subnet ID '${SUBNET}' is odd`))
+        expect(report.gone, code).toEqual([])
+        expect(report.remaining, code).toEqual([SUBNET_ARN])
+        expect(lineFor(report, SUBNET_ARN), code).toContain(`(describe failed: ${code})`)
+      }
+    })
+
+    it("live run 11: another type's not-found code is a LEFTOVER (a subnet is not gone on InvalidVpcID.NotFound)", async () => {
+      const { report } = await subnetFailing(
+        notFound('InvalidVpcID.NotFound', 'DescribeSubnets', `The vpc ID '${SUBNET}' does not exist`),
+      )
+      expect(report.remaining).toEqual([SUBNET_ARN])
+    })
+
+    it('live run 11: the right code from another operation is a LEFTOVER', async () => {
+      const { report } = await subnetFailing(
+        notFound('InvalidSubnetID.NotFound', 'DescribeVpcs', `The subnet ID '${SUBNET}' does not exist`),
+      )
+      expect(report.remaining).toEqual([SUBNET_ARN])
+    })
+
+    it('live run 11: a not-found naming another id, or another id beside the asked one, is a LEFTOVER', async () => {
+      for (const message of [
+        `The subnet ID '${SUBNET_2}' does not exist`,
+        `The subnet ID '${SUBNET}' does not exist; The subnet ID '${SUBNET_2}' does not exist`,
+        `The subnet ID '${SUBNET}' does not exist in vpc-0a1b2c3d4e5f60718`,
+      ]) {
+        const { report } = await subnetFailing(notFound('InvalidSubnetID.NotFound', 'DescribeSubnets', message))
+        expect(report.gone, message).toEqual([])
+        expect(report.remaining, message).toEqual([SUBNET_ARN])
+        expect(lineFor(report, SUBNET_ARN), message).toContain('(not-found answer names another id)')
+      }
+    })
+
+    it('live run 11: a not-found naming no id is a LEFTOVER', async () => {
+      const { report } = await subnetFailing(
+        notFound('InvalidSubnetID.NotFound', 'DescribeSubnets', 'The specified subnet does not exist.'),
+      )
+      expect(report.remaining).toEqual([SUBNET_ARN])
+      expect(lineFor(report, SUBNET_ARN)).toContain('(not-found answer names no id)')
+    })
+
+    it('live run 11: two AWS error lines in one answer are a LEFTOVER, even if one is the right not-found', async () => {
+      const right = notFound('InvalidSubnetID.NotFound', 'DescribeSubnets', `The subnet ID '${SUBNET}' does not exist`)
+      for (const stderr of [`${right}${right}`, `${right}${notFound('AccessDenied', 'DescribeSubnets', 'no')}`]) {
+        const { report } = await subnetFailing(stderr)
+        expect(report.remaining).toEqual([SUBNET_ARN])
+      }
+    })
+
+    it('live run 11: stderr without an AWS error line (a network error naming the id) is a LEFTOVER', async () => {
+      const { report } = await subnetFailing(`Could not connect to the endpoint URL for ${SUBNET} in ${ACCOUNT}\nmore`)
+      expect(report.remaining).toEqual([SUBNET_ARN])
+      expect(lineFor(report, SUBNET_ARN)).toContain('(describe failed: Could not connect to the endpoint URL for')
+      expect(lineFor(report, SUBNET_ARN)).not.toContain(ACCOUNT)
+    })
+
+    it('live run 11: a successful answer is never gone: garbage says "(answer not JSON)", an empty list "(asked: not reported deleted)"', async () => {
+      const garbage = await subnetAnswering('<html>not json')
+      expect(garbage.remaining).toEqual([SUBNET_ARN])
+      expect(lineFor(garbage, SUBNET_ARN)).toContain('(answer not JSON)')
+      const empty = await subnetAnswering(JSON.stringify({ Subnets: [] }))
+      expect(empty.remaining).toEqual([SUBNET_ARN])
+      expect(lineFor(empty, SUBNET_ARN)).toContain('(asked: not reported deleted)')
+      const deleted = await subnetAnswering(JSON.stringify({ Subnets: [{ SubnetId: SUBNET, State: 'deleted' }] }))
+      expect(deleted.remaining).toEqual([SUBNET_ARN])
+      expect(lineFor(deleted, SUBNET_ARN)).toContain('(asked: still exists)')
+    })
+
+    it('live run 11: a resource that disappears on a later look passes after one wait', async () => {
+      const world: FakeWorld = { stacks: {}, tagged: tagged(SUBNET_ARN) }
+      const { report, sleeps } = await check(world, async () => {
+        world.ec2 = { [SUBNET]: 'gone' }
+      })
+      expect(report.ok).toBe(true)
+      expect(report.gone).toEqual([SUBNET_ARN])
+      expect(sleeps).toBe(1)
+    })
+
+    it('live run 11: other EC2 types, malformed ids, a missing or odd region and extra ARN parts are never asked', async () => {
+      const never = [
+        `arn:aws:ec2:${REGION}:${ACCOUNT}:instance/i-0a1b2c3d4e5f60718`,
+        `arn:aws:ec2:${REGION}:${ACCOUNT}:vpc/vpc-0abc`,
+        `arn:aws:ec2:${REGION}:${ACCOUNT}:subnet/vpc-0a1b2c3d4e5f60718`,
+        `arn:aws:ec2:${REGION}:${ACCOUNT}:subnet/subnet-0A1B2C3D4E5F60718`,
+        `arn:aws:ec2:${REGION}:${ACCOUNT}:subnet/subnet-0a1b2c3d4e5f6071`,
+        `arn:aws:ec2:${REGION}:${ACCOUNT}:subnet/${SUBNET}/extra`,
+        `arn:aws:ec2:${REGION}:${ACCOUNT}:subnet/${SUBNET} --region x`,
+        `arn:aws:ec2::${ACCOUNT}:subnet/${SUBNET}`,
+        `arn:aws:ec2:--endpoint-url:${ACCOUNT}:subnet/${SUBNET}`,
+        `arn:aws:ec2:${REGION}:${ACCOUNT}:subnet/${SUBNET}:x`,
+        `arn:aws:ec2:${REGION}:${ACCOUNT}:constructor/sg-0a1b2c3d4e5f60718`,
+        `arn:aws:ec2:${REGION}:${ACCOUNT}:toString/sg-0a1b2c3d4e5f60718`,
+        // sec-04 / DEV-p5-infra-63: inherited keys with an id the prefix check would accept for them
+        // (`undefined-…`), so only the own-property lookup keeps them out.
+        `arn:aws:ec2:${REGION}:${ACCOUNT}:constructor/undefined-0a1b2c3d4e5f60718`,
+        `arn:aws:ec2:${REGION}:${ACCOUNT}:constructor/undefined-1a2b3c4d`,
+        `arn:aws:ec2:${REGION}:${ACCOUNT}:toString/undefined-0a1b2c3d4e5f60718`,
+        `arn:aws:ec2:${REGION}:${ACCOUNT}:__proto__/undefined-0a1b2c3d4e5f60718`,
+        `arn:aws:ec2:${REGION}:${ACCOUNT}:hasOwnProperty/undefined-1a2b3c4d`,
+      ]
+      const { aws, calls } = fakeAws({ stacks: {}, ec2: { [SUBNET]: 'gone' } })
+      for (const arn of never) expect(await isGhost(aws, arn), arn).toBe(false)
+      expect(calls).toEqual([])
+    })
+
+    it('live run 11: the never-asked instance still says "(not checked: billable type)"', async () => {
+      const instance = `arn:aws:ec2:${REGION}:${ACCOUNT}:instance/i-0a1b2c3d4e5f60718`
+      const { report } = await check({ stacks: {}, tagged: tagged(instance) })
+      expect(lineFor(report, instance)).toContain('(not checked: billable type)')
     })
   })
 })

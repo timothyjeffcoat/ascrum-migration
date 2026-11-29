@@ -9,8 +9,9 @@
 // The tagging index lags behind deletions, and keeps some deleted resources for good: an ECS task
 // definition is only deregistered (INACTIVE), an ECS cluster turns INACTIVE, a deleted ECS service turns
 // INACTIVE, a stopped ECS task stays STOPPED, a Secrets Manager secret may wait out its recovery window.
-// Those are asked about directly, and none of them costs anything. Anything else still listed is retried a
-// few times before the check fails.
+// Those are asked about directly, and none of them costs anything. So are the demo network's EC2 types
+// (subnet, VPC, security group, route table, internet gateway), which the index listed for a while after a
+// destroy in live run 11. Anything else still listed is retried a few times before the check fails.
 import { DEMO_STACKS_DESTROY_ORDER, TAG } from '../src/names.ts'
 import {
   awsCli,
@@ -83,6 +84,117 @@ export async function isGhost(aws: Aws, arn: string, reasons?: Map<string, strin
     if (result.code !== 0) return failed(result, /ResourceNotFoundException/.test(result.stderr))
     return Boolean((JSON.parse(result.stdout) as { DeletedDate?: unknown }).DeletedDate)
   }
+  const network = ec2Resource(arn)
+  if (network) return ec2Gone(aws, arn, network, reasons)
+  return false
+}
+
+// Live run 11: two subnets of the deleted demo VPC were still in the tagging index after the destroy, and a
+// look 1 h 48 min later listed nothing. The check now asks EC2 about the demo network's own types (owner
+// decision, 2026-11-29), one id per call, in the ARN's region. EC2 keeps no record of a deleted subnet, VPC,
+// security group, route table or internet gateway (unlike an instance, which stays `terminated`), so a
+// successful answer always means the resource exists, and only a not-found error can mean gone.
+//
+// The not-found codes are AWS's own, from "Error codes for the Amazon EC2 API"
+// (https://docs.aws.amazon.com/AWSEC2/latest/APIReference/errors-overview.html, client error codes):
+// InvalidSubnetID.NotFound "or InvalidSubnetId.NotFound" ("The specified subnet does not exist."),
+// InvalidVpcID.NotFound, InvalidGroup.NotFound, InvalidRouteTableID.NotFound and
+// InvalidInternetGatewayID.NotFound. The same page's "Eventual consistency" section warns that a resource
+// may not yet be visible right after it is *created*; nothing creates demo resources while this check runs
+// (the destroy has finished), so that window does not apply here.
+const EC2_DEMO_TYPES = {
+  subnet: {
+    prefix: 'subnet',
+    command: 'describe-subnets',
+    flag: '--subnet-ids',
+    operation: 'DescribeSubnets',
+    notFound: ['InvalidSubnetID.NotFound', 'InvalidSubnetId.NotFound'],
+  },
+  vpc: {
+    prefix: 'vpc',
+    command: 'describe-vpcs',
+    flag: '--vpc-ids',
+    operation: 'DescribeVpcs',
+    notFound: ['InvalidVpcID.NotFound'],
+  },
+  'security-group': {
+    prefix: 'sg',
+    command: 'describe-security-groups',
+    flag: '--group-ids',
+    operation: 'DescribeSecurityGroups',
+    notFound: ['InvalidGroup.NotFound'],
+  },
+  'route-table': {
+    prefix: 'rtb',
+    command: 'describe-route-tables',
+    flag: '--route-table-ids',
+    operation: 'DescribeRouteTables',
+    notFound: ['InvalidRouteTableID.NotFound'],
+  },
+  'internet-gateway': {
+    prefix: 'igw',
+    command: 'describe-internet-gateways',
+    flag: '--internet-gateway-ids',
+    operation: 'DescribeInternetGateways',
+    notFound: ['InvalidInternetGatewayID.NotFound'],
+  },
+} as const
+type Ec2DemoType = keyof typeof EC2_DEMO_TYPES
+
+/**
+ * An EC2 ARN of one of the demo network's types, with a well-formed region and id (EC2 ids are the type's
+ * prefix and 8 or 17 hex digits), or null. Anything else, including any other EC2 type, is never asked.
+ */
+export function ec2Resource(arn: string): { type: Ec2DemoType; region: string; id: string } | null {
+  const parts = arn.split(':')
+  if (parts.length !== 6) return null
+  const [scheme, , service, region = '', , resource = ''] = parts
+  if (scheme !== 'arn' || service !== 'ec2' || !/^[a-z]{2}(-[a-z]+)+-\d+$/.test(region)) return null
+  const [type = '', id = '', ...rest] = resource.split('/')
+  if (rest.length > 0 || !Object.hasOwn(EC2_DEMO_TYPES, type)) return null
+  const known = type as Ec2DemoType
+  if (!new RegExp(`^${EC2_DEMO_TYPES[known].prefix}-([0-9a-f]{8}|[0-9a-f]{17})$`).test(id)) return null
+  return { type: known, region, id }
+}
+
+/**
+ * Gone only on EC2's clear "does not exist" for exactly this id: the call fails, its stderr holds exactly one
+ * AWS error line, that line's code is the type's not-found code and its operation the one called, and every
+ * EC2-style id anywhere in stderr is the asked id (at least once). Any other answer keeps it a leftover with
+ * a reason: a refused or throttled call (UnauthorizedOperation, RequestLimitExceeded), another code, a
+ * not-found naming another id or none, or a successful answer (the resource exists).
+ */
+async function ec2Gone(
+  aws: Aws,
+  arn: string,
+  { type, region, id }: { type: Ec2DemoType; region: string; id: string },
+  reasons?: Map<string, string>,
+): Promise<boolean> {
+  const spec = EC2_DEMO_TYPES[type]
+  const result = await aws(['ec2', spec.command, spec.flag, id, '--region', region])
+  if (result.code === 0) {
+    // Never gone, whatever the answer says; stdout only picks the printed reason.
+    try {
+      const lists = JSON.stringify(JSON.parse(result.stdout)).includes(`"${id}"`)
+      reasons?.set(arn, lists ? 'asked: still exists' : 'asked: not reported deleted')
+    } catch {
+      reasons?.set(arn, 'answer not JSON')
+    }
+    return false
+  }
+  const errors = [...result.stderr.matchAll(/An error occurred \(([^)\n]*)\) when calling the (\w+) operation/g)]
+  const [only] = errors
+  const notFound =
+    errors.length === 1 &&
+    (spec.notFound as readonly string[]).includes(only?.[1] ?? '') &&
+    only?.[2] === spec.operation
+  if (!notFound) {
+    reasons?.set(arn, describeFailure(result))
+    return false
+  }
+  const named = [...result.stderr.matchAll(/\b[a-z]+-[0-9a-f]{8,17}\b/g)].map((m) => m[0])
+  if (named.length > 0 && named.every((other) => other === id)) return true
+  reasons?.set(arn, named.length === 0 ? 'not-found answer names no id' : 'not-found answer names another id')
   return false
 }
 
@@ -108,7 +220,8 @@ function clusterAnswerSaysGone(stdout: string, arn: string): boolean {
 }
 
 // The types isGhost asks about; every other leftover is a billable type that is never asked (S14). Used only
-// for the printed reason.
+// for the printed reason. The demo network's EC2 types are not listed: ec2Gone gives every one it keeps a
+// reason of its own (live run 11).
 function asksAbout(arn: string): boolean {
   const [, , service, , , resource = ''] = arn.split(':')
   if (service === 'ecs') return resource.startsWith('task-definition/') || resource.startsWith('cluster/')

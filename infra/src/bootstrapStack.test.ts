@@ -311,6 +311,16 @@ describe('bootstrap stack: OIDC and the deploy role', () => {
         ],
         ['*'],
       ],
+      LeftoverEc2Network: [
+        [
+          'ec2:DescribeInternetGateways',
+          'ec2:DescribeRouteTables',
+          'ec2:DescribeSecurityGroups',
+          'ec2:DescribeSubnets',
+          'ec2:DescribeVpcs',
+        ],
+        ['*'],
+      ],
       LeftoverEcsServices: [['ecs:DescribeServices'], [ARN('ecs', 'service/ascrum-demo/*')]],
       LeftoverEcsTasks: [['ecs:DescribeTasks'], [ARN('ecs', 'task/ascrum-demo/*')]],
       ReadApiLogs: [
@@ -321,6 +331,56 @@ describe('bootstrap stack: OIDC and the deploy role', () => {
     expect(Object.fromEntries(allow.map((s) => [s.Sid, [actionsOf(s).sort(), resourcesOf(s)]]))).toEqual(expected)
     // R24: never a secret's value; R25: object writes only in the web bucket.
     expect(allow.flatMap(actionsOf)).not.toContain('secretsmanager:GetSecretValue')
+    // Every condition, statement by statement (sec-01 added LeftoverEc2Network's deploy-region limit).
+    const cluster = {
+      ArnEquals: {
+        'ecs:cluster': {
+          'Fn::Join': [
+            '',
+            [
+              'arn:',
+              { Ref: 'AWS::Partition' },
+              ':ecs:',
+              { Ref: 'AWS::Region' },
+              ':',
+              { Ref: 'AWS::AccountId' },
+              ':cluster/ascrum-demo',
+            ],
+          ],
+        },
+      },
+    }
+    expect(Object.fromEntries(allow.filter((s) => s.Condition).map((s) => [s.Sid, s.Condition]))).toEqual({
+      CreateDemoChangeSets: { StringEquals: { 'cloudformation:RoleArn': { 'Fn::GetAtt': [executionRoleId, 'Arn'] } } },
+      PassExecutionRoleToCloudFormation: { StringEquals: { 'iam:PassedToService': 'cloudformation.amazonaws.com' } },
+      LeftoverEc2Network: { StringEquals: { 'aws:RequestedRegion': { Ref: 'AWS::Region' } } },
+      LeftoverEcsServices: cluster,
+      LeftoverEcsTasks: cluster,
+    })
+  })
+
+  // Live run 11: the leftover check asks EC2 about the demo network. Exactly the five Describe calls, read-only,
+  // in one statement whose only condition is the deploy region (sec-01, owner decision 2026-11-29); no other
+  // EC2 action reaches the deploy role, and the role has no permissions boundary that would have to allow them.
+  it('live run 11 / sec-01: the deploy role reads EC2 networks through exactly five Describe actions, on "*", in the deploy region only, and holds no other EC2 action', () => {
+    const allow = deployRolePolicy().filter((s) => s.Effect === 'Allow')
+    const ec2 = allow.flatMap((s) =>
+      actionsOf(s)
+        .filter((a) => a.startsWith('ec2:'))
+        .map((a) => [s.Sid, a]),
+    )
+    expect(ec2.sort()).toEqual([
+      ['LeftoverEc2Network', 'ec2:DescribeInternetGateways'],
+      ['LeftoverEc2Network', 'ec2:DescribeRouteTables'],
+      ['LeftoverEc2Network', 'ec2:DescribeSecurityGroups'],
+      ['LeftoverEc2Network', 'ec2:DescribeSubnets'],
+      ['LeftoverEc2Network', 'ec2:DescribeVpcs'],
+      ['ReadOnlyChecks', 'ec2:DescribeManagedPrefixLists'],
+    ])
+    const network = allow.find((s) => s.Sid === 'LeftoverEc2Network') as Statement
+    expect(network.Condition).toEqual({ StringEquals: { 'aws:RequestedRegion': { Ref: 'AWS::Region' } } })
+    expect(resourcesOf(network)).toEqual(['*'])
+    expect(deployRole.Properties?.PermissionsBoundary).toBeUndefined()
   })
 
   // Live run 6 / Q-p5-infra-12 (b): the leftover check describes the demo's ECS service and tasks, and

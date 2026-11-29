@@ -29,6 +29,12 @@ export type FakeWorld = {
   /** stderr of a failing ECS describe call, by command (describe-services, describe-tasks). */
   ecsError?: Record<string, string>
   secretDeleted?: Record<string, boolean>
+  /**
+   * The demo network's EC2 resources by id (live run 11). Absent or 'exists': the describe call lists it.
+   * 'gone': the call fails with the type's not-found error naming the id, as EC2 answers for a deleted one.
+   * Anything else is the stderr of a failing call (refused, throttled, …).
+   */
+  ec2?: Record<string, string>
   /** stderr of a failing describe-stacks per stack (an AccessDenied, an expired token, …). */
   describeStacksError?: Record<string, string>
   /** stderr of a failing `s3 rm` per bucket. */
@@ -36,6 +42,51 @@ export type FakeWorld = {
   /** stderr of a failing get-resources per region. */
   taggingError?: Record<string, string>
 }
+
+// What EC2 answers per describe call with one id: the list it returns, and its error for a missing id (the
+// code from AWS's EC2 error-code list; the message as the CLI prints it).
+const EC2_ANSWERS = {
+  'describe-subnets': {
+    flag: '--subnet-ids',
+    list: 'Subnets',
+    idKey: 'SubnetId',
+    operation: 'DescribeSubnets',
+    notFound: 'InvalidSubnetID.NotFound',
+    message: (id: string) => `The subnet ID '${id}' does not exist`,
+  },
+  'describe-vpcs': {
+    flag: '--vpc-ids',
+    list: 'Vpcs',
+    idKey: 'VpcId',
+    operation: 'DescribeVpcs',
+    notFound: 'InvalidVpcID.NotFound',
+    message: (id: string) => `The vpc ID '${id}' does not exist`,
+  },
+  'describe-security-groups': {
+    flag: '--group-ids',
+    list: 'SecurityGroups',
+    idKey: 'GroupId',
+    operation: 'DescribeSecurityGroups',
+    notFound: 'InvalidGroup.NotFound',
+    message: (id: string) => `The security group '${id}' does not exist`,
+  },
+  'describe-route-tables': {
+    flag: '--route-table-ids',
+    list: 'RouteTables',
+    idKey: 'RouteTableId',
+    operation: 'DescribeRouteTables',
+    notFound: 'InvalidRouteTableID.NotFound',
+    message: (id: string) => `The routeTable ID '${id}' does not exist`,
+  },
+  'describe-internet-gateways': {
+    flag: '--internet-gateway-ids',
+    list: 'InternetGateways',
+    idKey: 'InternetGatewayId',
+    operation: 'DescribeInternetGateways',
+    notFound: 'InvalidInternetGatewayID.NotFound',
+    message: (id: string) => `The internetGateway ID '${id}' does not exist`,
+  },
+} as const
 
 const ok = (body: unknown): AwsResult => ({
   code: 0,
@@ -161,6 +212,17 @@ export function fakeAws(world: FakeWorld): { aws: Aws; calls: string[][] } {
           ? { services: found.map((arn) => ({ serviceArn: arn, status: states[arn] ?? fallback })), failures }
           : { tasks: found.map((arn) => ({ taskArn: arn, lastStatus: states[arn] ?? fallback })), failures },
       )
+    }
+    if (service === 'ec2' && command !== undefined && command in EC2_ANSWERS) {
+      const shape = EC2_ANSWERS[command as keyof typeof EC2_ANSWERS]
+      const id = arg(args, shape.flag)
+      const state = world.ec2?.[id] ?? 'exists'
+      if (state === 'exists') return ok({ [shape.list]: [{ [shape.idKey]: id }] })
+      if (state === 'gone')
+        return fail(
+          `\nAn error occurred (${shape.notFound}) when calling the ${shape.operation} operation: ${shape.message(id)}\n`,
+        )
+      return fail(state)
     }
     if (service === 'secretsmanager' && command === 'describe-secret') {
       return ok(world.secretDeleted?.[arg(args, '--secret-id')] ? { DeletedDate: '2026-11-24T00:00:00Z' } : {})

@@ -1577,3 +1577,30 @@ Counted, not estimated, against `migration` at `6f6afaf` (after #93) and read-on
 
 **Moment (article candidate)**
 - "The deploy proved what it was built to prove: AWS's own copy of the container settings matched the code, field by field. Then the cleanup check failed the run over two subnets that were already deleted, because AWS's tag list had not caught up. A red run that turns out fine is cheaper than a green run that leaves something billing."
+
+## 2026-11-29: The leftover check asks EC2 whether the demo network is gone (p5-followups-3, PR #102, review)
+- **What.** Live run 11 (46285382258) deleted both stacks, then failed its leftover check on two subnets of the deleted VPC that the tagging index still listed. A destroy run later showed "Remaining: 0": the index lags. The owner decided (2026-11-29) to ask EC2 about every type of the demo network.
+  - `infra/scripts/leftovers.ts` asks EC2 about a subnet, VPC, security group, route table or internet gateway, one id per call, in the ARN's region. It counts one gone only on that type's not-found code, from the operation it called, as the only AWS error line, with every id in the message equal to the asked one. Everything else stays a leftover with a short reason and no account id. Every other EC2 type is still never asked.
+  - The deploy role gains one statement with exactly the five Describe actions on `*`. The Service Authorization Reference lists all five as List level, with no resource type and only `ec2:Region`, so `*` is the narrowest form.
+  - `infra/README.md` tells the owner to re-run the bootstrap deploy once after the merge. Until then the role lacks the calls, and the check fails closed with "describe refused: UnauthorizedOperation". No workflow changed.
+- **Numbers (reviewer, measured).**
+  - infra tests: 331, up from 301 (29 in the new "live run 11" block, 1 in the bootstrap stack's tests).
+  - 26 planted changes, each alone and restored: 20 in the check, 6 in the deploy role's statement. 25 went red (1 to 24 tests each). One survived: the own-property lookup of the type name, which the id check makes redundant for the ARNs the test uses (-63, fails closed by reading).
+  - The deploy role's inline policy grew from 3,548 to 3,747 of 10,240 characters (worker's figure; `policyLimits.test.ts` passes).
+  - Deviations: #102 adds 2 rows (211 in all), none blocking.
+- **Not proven live.**
+  - That a real not-found message names the id. AWS's error page gives the codes, not the messages. If a message names no id, the check prints "(not-found answer names no id)" and fails: a false alarm, never a missed resource (-64).
+  - That the bootstrap re-run grants the five calls. The first run after it is the proof.
+- **Process.** The reviewer worked in its own worktree and node_modules, checked the five codes and the five IAM rows against AWS's pages itself, and found no answer that counts a resource that still exists as gone. It changed no code.
+- **Gate results (reviewer, Node 24, AWS credential files at `/dev/null`, unpiped).**
+  - infra: lint, typecheck, test (331/331) and synth, each exit 0.
+  - The gate `rg`, run verbatim: exactly the 5 stated hits.
+  - CI 12/12 green on `d03e555`.
+- **Round 2 (`c765704`).** The security review of round 1 found no fail-open path, injection or leak, and three should-fix items. The five actions could list every network resource in every region (sec-01, -65). The README said "the demo network's" for a grant that covers the whole account (sec-02, -66). The negative tests covered subnets only, so two of its plants survived (sec-03, -67). sec-04 and sec-05 were the reviewer's -63 and -64. It also noted that it had run on Node 22 and piped one test command (-68). The owner chose a region limit: `aws:RequestedRegion` equal to the stack's region, which IAM's reference says every request carries. The worker added it, pinned every Allow statement's conditions, fixed the README, added a table of each type's documented codes with 10 tests, and added inherited-key ARNs that only the own-property lookup keeps out. The reviewer found one wrong comparison in a comment (-69). The security re-check of round 2 found the same comment (sec-07), and a narrower gap: for four of the five types, a code outside the documented table added to the not-found list goes unnoticed (sec-06, -70). By reading, both survivors still fail closed, because a refused or internal-error message names no id.
+- **Round 2 numbers (reviewer, measured).**
+  - infra tests: 342, up from 331.
+  - 36 planted changes, each alone and restored: the 20 from round 1, B17, B18 and 5 more on the five types' codes and operations, 3 on the actions, and 6 on the region condition (dropped, `us-east-1`, `ec2:Region`, `StringLike *`, a two-region list, a narrowed resource). All 36 went red, including round 1's survivor P10. The reviewer also reproduced the security re-check's B20 and B21 (both survived, -70) and B22 (red).
+  - Deviations: #102 adds 7 rows in all (217); -63 and -65..-67 are fixed, and -64, -69 and -70 are open.
+- **Round 2 process.** Between the rounds, #101 added an entry at the end of this journal, as the reviewer's round-1 entry had, so GitHub showed the PR as conflicting and ran no CI on `c765704`. The reviewer merged `migration` into the branch, kept both entries (#101's first), and pushed without force.
+- **Round 2 gate results (reviewer, Node 24.22.3, AWS credential files at `/dev/null`, unpiped).** infra lint, typecheck, test (342/342) and synth, each exit 0. The gate `rg`, run verbatim: exactly the 5 stated hits. CI for the merged head is in the reviewer's report.
+- **Decision.** No blocking findings in either round. The reviewer recommends merging, with -64 (proof on the next live run), -69 (a comment) and -70 (a test gap that fails closed by reading) open as follow-ups. The owner re-runs the bootstrap deploy once before the next deploy run. Not merged: the owner merges.
