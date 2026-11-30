@@ -1604,3 +1604,23 @@ Counted, not estimated, against `migration` at `6f6afaf` (after #93) and read-on
 - **Round 2 process.** Between the rounds, #101 added an entry at the end of this journal, as the reviewer's round-1 entry had, so GitHub showed the PR as conflicting and ran no CI on `c765704`. The reviewer merged `migration` into the branch, kept both entries (#101's first), and pushed without force.
 - **Round 2 gate results (reviewer, Node 24.22.3, AWS credential files at `/dev/null`, unpiped).** infra lint, typecheck, test (342/342) and synth, each exit 0. The gate `rg`, run verbatim: exactly the 5 stated hits. CI for the merged head is in the reviewer's report.
 - **Decision.** No blocking findings in either round. The reviewer recommends merging, with -64 (proof on the next live run), -69 (a comment) and -70 (a test gap that fails closed by reading) open as follow-ups. The owner re-runs the bootstrap deploy once before the next deploy run. Not merged: the owner merges.
+
+## 2026-11-30: The bootstrap update, a diff against the wrong account, and live run 12 (orchestrator)
+- **#102 merged** as `d08ac39` (2026-11-29; status #103, `b3ad7ec`). Its owner step was to re-run the bootstrap deploy once, so the deploy role gains `LeftoverEc2Network`.
+- **The first diff was against the wrong account.** The owner ran `cdk diff AscrumBootstrap` as the README's step 1 shows. Every resource, the budget parameters and the OIDC provider showed as new (`[+]`), after "Could not create a change set". The orchestrator asked the owner not to deploy, and to check which account the shell was using. `aws sts get-caller-identity` named an IAM user in an account that is not the demo member account; the shell was on the default profile. With the demo account's profile, `describe-stacks` showed AscrumBootstrap as `UPDATE_COMPLETE`. A deploy on the default profile would have tried to create a whole second bootstrap (OIDC provider, roles, budget) in that other account. Nothing was deployed there.
+- **The right diff, then the update.** With the demo account's profile, the diff showed exactly one change: `LeftoverEc2Network` added to the deploy role's default policy, the five EC2 Describe actions on `*` with `StringEquals aws:RequestedRegion`. The owner deployed it: "✅ AscrumBootstrap", "Deployment time: 26.72s". The outputs (role names and the OIDC subject prefix) were unchanged.
+- **Follow-up.** The README's step 1 does not say which AWS profile to use. A one-line note is proposed in a separate PR.
+- **Live run 12 (46334937800, on `b3ad7ec`).** Created 01:26:50 UTC, finished 01:41:59 UTC: **15 min 9 s**, every job green.
+  - **Gate:** 8 s.
+  - **Image scan:** "image-scan: completed, no HIGH or CRITICAL finding."
+  - **Deploy:** the demo stack in "Deployment time: 440.37s". The demo answered `GET /current-user` with 200 on the first attempt.
+  - **Task-definition check:** 3 s, passed, as in run 11.
+  - **Smoke test** over HTTPS through CloudFront: "5 passed (15.4s)".
+  - **Destroy:** 295 s, "deleted: AscrumDemo, AscrumDemoRegistry; already absent: none".
+  - **Leftover check:** 10 s. "Demo stacks still present: none"; 11 ECS entries recognised as gone (the cluster, seven task-definition revisions, two services, one of them from run 11, and a task); "Remaining: 0", "OK: nothing from the demo remains."
+- **Not proven live.** No EC2 entry was in the tagging index when the check ran (the log names no `arn:aws:ec2` resource). So the new EC2 path was not exercised. DEV-p5-infra-64 (the real not-found message text) is still open, and so is the proof that the new permission works. The first run that meets the index lag again will show both; no special run is needed.
+- **Runs so far.** 13 deploy runs, 2026-11-25 to 2026-11-30: 9 `failure` (7 on AWS before run 8, the gate refusal, run 11's leftover check), 3 `success` (runs 8, 10 and 12), 1 `cancelled` on purpose. Plus 2 standalone destroy runs, both green. No run left anything running.
+- **Cost.** This run adds a few cents on 2026-11-30 (UTC). The Cost Explorer check moves to 2026-12-01 or later.
+
+**Moment (article candidate)**
+- "The one-minute permission update almost went to the wrong AWS account. The preview showed every resource as new, which is not what an update looks like, so we stopped and asked the shell which account it was in. It was the wrong one. Reading the diff before saying yes is a gate too, and this time it was a person's gate."
