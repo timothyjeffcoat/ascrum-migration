@@ -1624,3 +1624,15 @@ Counted, not estimated, against `migration` at `6f6afaf` (after #93) and read-on
 
 **Moment (article candidate)**
 - "The one-minute permission update almost went to the wrong AWS account. The preview showed every resource as new, which is not what an update looks like, so we stopped and asked the shell which account it was in. It was the wrong one. Reading the diff before saying yes is a gate too, and this time it was a person's gate."
+
+## 2026-11-30: Six and a half hours of metrics rows lost (orchestrator)
+- **What happened.** `spec/metrics.jsonl` is written by the hook into the main checkout and stays uncommitted between merges. After merging #101 (2026-11-29 20:00:50 UTC), the orchestrator saved a copy, stashed the file and pulled, as after every merge. The hook then appended a row for that command to the now-clean file, so `git stash apply` refused to overwrite it. The orchestrator tried to rebuild the file as the saved copy plus that one row. The permission check refused this as editing the ledger by hand, and it was not tried another way.
+- **The orchestrator's mistake.** The orchestrator gave the owner a command to run, `git checkout -- spec/metrics.jsonl && git stash pop`, and said it would lose only the one row. The owner ran it about six and a half hours later, on 2026-11-30. By then the hook had appended a row to the working file for every command the orchestrator and its agents had run: the #102 reviews, the merges of #102 to #105, live run 12. `git checkout` discarded all of them. The pop then refused again, because the hook wrote a row between the two commands. The orchestrator popped the stash on its own, as the next command, and the file is back to the 1,220 rows saved at the #101 merge. The last kept row is from 19:37:50 UTC on 2026-11-29.
+- **What is lost.** The rows from the #101 merge until the owner's checkout, about 2026-11-30 02:30 UTC. How many is not known, because nothing else holds them. Probably a few hundred: no copy was kept, so the number is not claimed. They are not re-created, because the ledger is never written by hand. Gate results for that period are still in the PRs (`gh pr checks`) and in the reviewers' quoted results in the entries above. What is gone is the hook's own count.
+- **Fix to the routine.**
+  - When a merged PR does not touch `spec/metrics.jsonl` (almost every PR), `git pull --ff-only` works with the file modified, so there is no stash at all. #102 to #105 were merged this way.
+  - When a stash is needed, `git stash pop` is the very next command.
+  - The working ledger is never discarded with `git checkout`.
+
+**Moment (article candidate)**
+- "The tool that counts our gate runs lost six hours of its own records, and the cause was my agent's advice. It told me a one-line command would lose one line. By the time I ran it, it was a few hundred. The fix was to stop moving the file at all."
