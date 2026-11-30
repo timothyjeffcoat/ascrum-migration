@@ -76,7 +76,13 @@ OWNER_ID=$(gh api "repos/$REPO" -q .owner.id)
 REPO_ID=$(gh api "repos/$REPO" -q .id)
 aws sts get-caller-identity --query Account --output text   # must be the demo account's id
 pnpm exec cdk diff AscrumBootstrap -c githubRepository="$REPO" \
-  -c githubOwnerId="$OWNER_ID" -c githubRepositoryId="$REPO_ID"   # an update: only the intended change
+  -c githubOwnerId="$OWNER_ID" -c githubRepositoryId="$REPO_ID"
+```
+
+Stop here and read both: the account id must be the demo account's, and the diff of an update must
+show only the change you expect. Only then deploy, in the same shell:
+
+```sh
 pnpm exec cdk deploy AscrumBootstrap -c githubRepository="$REPO" \
   -c githubOwnerId="$OWNER_ID" -c githubRepositoryId="$REPO_ID" \
   --parameters BudgetLimitUsd=<monthly limit in USD> \
@@ -172,14 +178,14 @@ public logs):
 | `AWS_REGION`          | variable                      | `<region>`                                   |
 | `AWS_DEPLOY_ROLE_ARN` | secret                        | the bootstrap stack's `DeployRoleArn` output |
 
-With `pipefail`, so a failed read stores no empty secret:
+The secret is stored only if the read returned a role ARN:
 
 ```sh
-set -o pipefail
 gh variable set AWS_REGION --env aws-demo --body "$AWS_REGION"
-aws cloudformation describe-stacks --stack-name AscrumBootstrap \
-  --query "Stacks[0].Outputs[?OutputKey=='DeployRoleArn'].OutputValue" --output text \
-  | gh secret set AWS_DEPLOY_ROLE_ARN --env aws-demo
+ARN=$(aws cloudformation describe-stacks --stack-name AscrumBootstrap \
+  --query "Stacks[0].Outputs[?OutputKey=='DeployRoleArn'].OutputValue" --output text) \
+  && case "$ARN" in arn:aws*:iam::*:role/*) printf %s "$ARN" | gh secret set AWS_DEPLOY_ROLE_ARN --env aws-demo ;;
+     *) echo "no DeployRoleArn read: nothing stored" >&2 ;; esac
 ```
 
 ### 4. Run it
