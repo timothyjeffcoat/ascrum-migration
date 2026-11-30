@@ -1617,7 +1617,7 @@ Counted, not estimated, against `migration` at `6f6afaf` (after #93) and read-on
   - **Task-definition check:** 3 s, passed, as in run 11.
   - **Smoke test** over HTTPS through CloudFront: "5 passed (15.4s)".
   - **Destroy:** 295 s, "deleted: AscrumDemo, AscrumDemoRegistry; already absent: none".
-  - **Leftover check:** 10 s. "Demo stacks still present: none"; 12 ECS entries recognised as gone (the cluster, two services, one from run 11, a task and seven task-definition revisions); "Remaining: 0", "OK: nothing from the demo remains."
+  - **Leftover check:** 10 s. "Demo stacks still present: none"; 11 ECS entries recognised as gone (the cluster, seven task-definition revisions, two services, one of them from run 11, and a task); "Remaining: 0", "OK: nothing from the demo remains."
 - **Not proven live.** No EC2 entry was in the tagging index when the check ran (the log names no `arn:aws:ec2` resource). So the new EC2 path was not exercised. DEV-p5-infra-64 (the real not-found message text) is still open, and so is the proof that the new permission works. The first run that meets the index lag again will show both; no special run is needed.
 - **Runs so far.** 13 deploy runs, 2026-11-25 to 2026-11-30: 9 `failure` (7 on AWS before run 8, the gate refusal, run 11's leftover check), 3 `success` (runs 8, 10 and 12), 1 `cancelled` on purpose. Plus 2 standalone destroy runs, both green. No run left anything running.
 - **Cost.** This run adds a few cents on 2026-11-30 (UTC). The Cost Explorer check moves to 2026-12-01 or later.
