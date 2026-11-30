@@ -62,8 +62,13 @@ second wall.
 It needs nothing before it: no `cdk bootstrap`, no CDK staging bucket. Its template goes to
 CloudFormation inline, with your own credentials.
 
+Use the demo account's credentials. `aws sts get-caller-identity` must name the demo account
+before you run `cdk diff` or `cdk deploy`. If the diff of an existing stack shows every resource
+as new (`[+]`), the shell is on another account: stop, and do not deploy (journal, 2026-11-30).
+
 ```sh
 cd infra
+export AWS_PROFILE=<the demo account's profile>
 export AWS_REGION=<region>
 REPO=$(gh repo view --json nameWithOwner -q .nameWithOwner)
 OWNER_ID=$(gh api "repos/$REPO" -q .owner.id)
