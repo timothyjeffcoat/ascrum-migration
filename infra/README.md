@@ -40,9 +40,9 @@ The CI job `infra` runs the same four with every AWS credential source pointed a
 ## One-time setup (the owner)
 
 Agents never run these (spec §11). Values in `<angle brackets>` are yours and are never committed:
-account id, region, budget limit, e-mail.
+account id, region, budget limit, e-mail, AWS profile name.
 
-You need the AWS CLI v2 signed in to your account, Node 24, pnpm (from `web/`: `corepack enable`,
+You need the AWS CLI v2 signed in to the demo account (step 0), Node 24, pnpm (from `web/`: `corepack enable`,
 `pnpm install`) and `gh` signed in to GitHub.
 
 ### 0. Where: a dedicated account (recommended)
@@ -62,12 +62,27 @@ second wall.
 It needs nothing before it: no `cdk bootstrap`, no CDK staging bucket. Its template goes to
 CloudFormation inline, with your own credentials.
 
+Use the demo account's credentials. `aws sts get-caller-identity` must name the demo account
+before you run `cdk diff` or `cdk deploy`; exported `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`
+win over `AWS_PROFILE`, so unset them. If the diff of an existing stack shows every resource as
+new (`[+]`), the shell is on another account: stop, and do not deploy (journal, 2026-11-30).
+
 ```sh
 cd infra
+export AWS_PROFILE=<the demo account's profile>
 export AWS_REGION=<region>
 REPO=$(gh repo view --json nameWithOwner -q .nameWithOwner)
 OWNER_ID=$(gh api "repos/$REPO" -q .owner.id)
 REPO_ID=$(gh api "repos/$REPO" -q .id)
+aws sts get-caller-identity --query Account --output text   # must be the demo account's id
+pnpm exec cdk diff AscrumBootstrap -c githubRepository="$REPO" \
+  -c githubOwnerId="$OWNER_ID" -c githubRepositoryId="$REPO_ID"
+```
+
+Stop here and read both: the account id must be the demo account's, and the diff of an update must
+show only the change you expect. Only then deploy, in the same shell:
+
+```sh
 pnpm exec cdk deploy AscrumBootstrap -c githubRepository="$REPO" \
   -c githubOwnerId="$OWNER_ID" -c githubRepositoryId="$REPO_ID" \
   --parameters BudgetLimitUsd=<monthly limit in USD> \
@@ -107,6 +122,9 @@ credentials and the execution role from step 1 (`src/synthesizer.ts`); CDK's boo
 stack (empty its `cdk-ascrum-assets-…` bucket first).
 
 ### 3. GitHub: OIDC subject, environment, variable and secret
+
+Its `aws` commands read the bootstrap stack: run them in the same shell as step 1, or after
+`export AWS_PROFILE=<the demo account's profile>` and `aws sts get-caller-identity` again.
 
 The deploy role trusts tokens whose subject names the repository, the `aws-demo` environment **and** the
 workflow file on `migration` (Q-p5-infra-1). GitHub only puts the workflow in the subject once the
@@ -160,11 +178,14 @@ public logs):
 | `AWS_REGION`          | variable                      | `<region>`                                   |
 | `AWS_DEPLOY_ROLE_ARN` | secret                        | the bootstrap stack's `DeployRoleArn` output |
 
+The secret is stored only if the read returned a role ARN:
+
 ```sh
 gh variable set AWS_REGION --env aws-demo --body "$AWS_REGION"
-aws cloudformation describe-stacks --stack-name AscrumBootstrap \
-  --query "Stacks[0].Outputs[?OutputKey=='DeployRoleArn'].OutputValue" --output text \
-  | gh secret set AWS_DEPLOY_ROLE_ARN --env aws-demo
+ARN=$(aws cloudformation describe-stacks --stack-name AscrumBootstrap \
+  --query "Stacks[0].Outputs[?OutputKey=='DeployRoleArn'].OutputValue" --output text) \
+  && case "$ARN" in arn:aws*:iam::*:role/*) printf %s "$ARN" | gh secret set AWS_DEPLOY_ROLE_ARN --env aws-demo ;;
+     *) echo "no DeployRoleArn read: nothing stored" >&2 ;; esac
 ```
 
 ### 4. Run it
@@ -184,7 +205,8 @@ watches the whole account (Q-p5-infra-4).
 
 ### Removing everything for good
 
-Run **Destroy demo (AWS)**, then with your own credentials: turn off termination protection on
+Run **Destroy demo (AWS)**, then with your own credentials, after checking with
+`aws sts get-caller-identity` that the shell is on the demo account: turn off termination protection on
 `AscrumBootstrap` and delete it, and reset the OIDC subject (`{"use_default": true}`). In a dedicated
 member account, closing the account does all of it.
 
