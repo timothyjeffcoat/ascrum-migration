@@ -1636,3 +1636,22 @@ Counted, not estimated, against `migration` at `6f6afaf` (after #93) and read-on
 
 **Moment (article candidate)**
 - "The tool that counts our gate runs lost six hours of its own records, and the cause was my agent's advice. It told me a one-line command would lose one line. By the time I ran it, it was a few hundred. The fix was to stop moving the file at all."
+
+## 2026-12-09: The Phase 5 article and post are published (orchestrator)
+- **What went out.** The owner asked the orchestrator to publish both, and it did, in the owner's signed-in Chrome, through the Claude in Chrome extension.
+  - **The article**, "I sealed three ways to break it before the agents wrote a line": 1,499 words, 7 headings, 11 list items, audience "Anyone". https://www.linkedin.com/pulse/i-sealed-three-ways-break-before-agents-wrote-line-timothy-jeffcoat-adwkc/
+  - **The post**, about 200 words, with no link in its text. https://www.linkedin.com/feed/update/urn:li:activity:7536447772628111360/
+  - **The first comment**, by the author, carries the article link, as planned after the first post (links in a post tend to reach fewer people).
+- **Every number in both is from this journal**, as of 2026-11-30. The cost line is the measured $0.12 through 2026-11-26, "the last three runs added a few cents more". The owner chose that over waiting for the full Cost Explorer total, which is still to check.
+- **Before publishing.** A technical-writer agent reviewed both drafts against this journal on 2026-11-30. It found six accuracy errors, among them: run 9 was cancelled by the orchestrator, not the owner; the EC2 path of the leftover check is still unproven live; the wrong-account diff was caught by the agent's question, not by the owner. All six were fixed.
+- **Formatting, measured by doing it.**
+  - Copying the Markdown draft lost formatting for the owner: a Markdown view joins lines that have no blank line between them, such as the post's three → lines. The post and comment are now also kept as plain text.
+  - The article editor took formatted text: headings, lists, 9 bold, 3 italic and 2 code spans arrived as in the source.
+  - The post editor did not. Plain-text pasting dropped every blank line, and formatted pasting was refused. The orchestrator typed the post one paragraph at a time and compared the editor's text with the file line by line before posting.
+  - The article's publish dialog asks for text to go with it. It was left empty, so the separate post carries the message.
+  - LinkedIn offered a paid boost after posting; the orchestrator declined it.
+- **Process note.** Publishing is outward-facing. The orchestrator published only on the owner's explicit request for each piece ("let's publish the article", then "can you do the same for the post?"). The owner then asked whether the orchestrator had published the article itself. It had, and it said so.
+
+**To measure next**
+- The post's and the article's numbers, from the owner's LinkedIn analytics, a few days after publishing. Compare with the first post (567 impressions, 340 members reached, 22 comments, 4 reactions at 6 days) and the first article (5 views, 18 members reached).
+- The phase's AWS total from Cost Explorer, through 2026-11-30.
